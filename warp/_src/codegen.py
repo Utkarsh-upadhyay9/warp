@@ -1696,6 +1696,28 @@ def resolve_reference_tid_aliases(adj, local_variables) -> frozenset[str]:
     return frozenset(tid_aliases)
 
 
+def resolve_reference_grad_handles(adj, callable_arg_values=None):
+    """Map locals bound to ``wp.grad(f)`` to ``f`` for reference scans.
+
+    Code generation rejects reassigning such a local, so each name has one target.
+    """
+
+    grad_handles = {}
+    for node in adj.syntax().reference_nodes:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+
+        target = node.targets[0]
+        if not isinstance(target, ast.Name):
+            continue
+
+        func = resolve_grad_call_reference_func(adj, node.value, callable_arg_values)
+        if func is not None:
+            grad_handles[target.id] = func
+
+    return grad_handles
+
+
 def iter_call_callable_arg_targets(adj, func, call_node, callable_arg_values=None):
     """Yield Warp function targets passed to ``wp.Function`` parameters.
 
@@ -7573,6 +7595,7 @@ class Adjoint:
             tid_aliases = resolve_reference_tid_aliases(adj, local_variables)
         tid_func = warp._src.context.builtin_functions["tid"]
         callable_arg_values = getattr(adj, "callable_arg_values", None) or {}
+        grad_handles = None
         # Shared single traversal (see syntax()); resolved here at hash time. A dotted name resolves
         # to the same object throughout a scan, as the module hash assumes until code generation,
         # so each is resolved once.
@@ -7598,6 +7621,12 @@ class Adjoint:
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
                     func = callable_arg_values.get(node.func.id)
+                    if func is None:
+                        # A local bound to ``wp.grad(f)`` calls ``f``'s adjoint with ``f``'s arguments,
+                        # so it references ``f`` and any ``wp.Function`` values passed to it.
+                        if grad_handles is None:
+                            grad_handles = resolve_reference_grad_handles(adj, callable_arg_values)
+                        func = grad_handles.get(node.func.id)
                     if func is None and node.func.id in tid_aliases:
                         func = tid_func
                 else:
