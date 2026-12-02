@@ -340,6 +340,7 @@ FUNCTION_DEPENDENCY_DYNAMIC_OVERLOAD_PROVIDER_MODULE = wp.Module("function_depen
 FUNCTION_DEPENDENCY_DYNAMIC_OVERLOAD_CONSUMER_MODULE = wp.Module("function_dependency_dynamic_overload_consumer")
 FUNCTION_DEPENDENCY_GRAD_PROVIDER_MODULE = wp.Module("function_dependency_grad_provider")
 FUNCTION_DEPENDENCY_GRAD_CONSUMER_MODULE = wp.Module("function_dependency_grad_consumer")
+FUNCTION_DEPENDENCY_GRAD_HANDLE_CONSUMER_MODULE = wp.Module("function_dependency_grad_handle_consumer")
 FUNCTION_DEPENDENCY_EXTERNAL_CONSUMER_MODULE = wp.Module("function_dependency_external_consumer")
 
 
@@ -458,6 +459,12 @@ def function_dependency_grad_apply(g: wp.Function, x: float):
 @wp.kernel(enable_backward=False, module=FUNCTION_DEPENDENCY_GRAD_CONSUMER_MODULE)
 def function_dependency_grad_nested_kernel(out: wp.array[float]):
     out[0] = wp.grad(function_dependency_grad_apply)(FUNCTION_DEPENDENCY_GRAD_TARGET, 3.0)
+
+
+@wp.kernel(enable_backward=False, module=FUNCTION_DEPENDENCY_GRAD_HANDLE_CONSUMER_MODULE)
+def function_dependency_grad_saved_handle_kernel(out: wp.array[float]):
+    handle = wp.grad(function_dependency_grad_apply)
+    out[0] = handle(FUNCTION_DEPENDENCY_GRAD_TARGET, 3.0)
 
 
 @wp.kernel(module=FUNCTION_DEPENDENCY_EXTERNAL_CONSUMER_MODULE)
@@ -663,6 +670,41 @@ class TestFuncParameterTargets(unittest.TestCase):
             FUNCTION_DEPENDENCY_GRAD_TARGET = original_target
 
         self.assertNotEqual(square_hash, cube_hash)
+
+    def test_function_grad_saved_handle_target_affects_module_hash(self):
+        """Verify Function targets passed to a saved wp.grad() handle affect the module hash."""
+        global FUNCTION_DEPENDENCY_GRAD_TARGET
+
+        original_target = FUNCTION_DEPENDENCY_GRAD_TARGET
+        try:
+            FUNCTION_DEPENDENCY_GRAD_TARGET = function_dependency_grad_square
+            square_hash = FUNCTION_DEPENDENCY_GRAD_HANDLE_CONSUMER_MODULE.hash_module()
+
+            FUNCTION_DEPENDENCY_GRAD_TARGET = function_dependency_grad_cube
+            cube_hash = FUNCTION_DEPENDENCY_GRAD_HANDLE_CONSUMER_MODULE.hash_module()
+        finally:
+            FUNCTION_DEPENDENCY_GRAD_TARGET = original_target
+
+        self.assertNotEqual(square_hash, cube_hash)
+
+    def test_function_grad_saved_handle_call(self):
+        """Verify kernels differing only in a saved wp.grad() handle's Function argument do not share a binary."""
+
+        def make_kernel(target):
+            @wp.kernel(enable_backward=False, module="unique")
+            def kernel(out: wp.array[float]):
+                handle = wp.grad(function_apply_for_grad)
+                out[0] = handle(target, 3.0)
+
+            return kernel
+
+        out = wp.empty(1, dtype=float, device="cpu")
+
+        wp.launch(make_kernel(function_dependency_grad_square), dim=1, outputs=[out], device="cpu")
+        assert_np_equal(out.numpy(), np.array([6.0], dtype=np.float32))
+
+        wp.launch(make_kernel(function_dependency_grad_cube), dim=1, outputs=[out], device="cpu")
+        assert_np_equal(out.numpy(), np.array([27.0], dtype=np.float32))
 
     def test_function_grad_call(self):
         """Verify wp.grad() specializes functions with Function targets."""
