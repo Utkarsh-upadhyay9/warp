@@ -3260,16 +3260,6 @@ def type_is_array(t: Any) -> builtins.bool:
     return t in array_types
 
 
-def type_is_tuple(t: Any) -> builtins.bool:
-    """Return ``True`` if the type is a Warp tuple type."""
-    return t is tuple_t
-
-
-def type_is_slice(t: Any) -> builtins.bool:
-    """Return ``True`` if the type is a Warp slice type."""
-    return t is slice_t
-
-
 def is_int(x: Any) -> builtins.bool:
     """Return ``True`` if the value is an integer type instance."""
     return type_is_int(type(x))
@@ -4683,7 +4673,9 @@ class array(Array[DType, NDim]):
                 if start < 0:
                     start = self.shape[idx] + start
                 if start < 0 or start >= self.shape[idx]:
-                    raise RuntimeError(f"Invalid indexing in slice: {k}")
+                    # IndexError, not RuntimeError: Python's fallback iteration protocol stops on it,
+                    # so `for row in arr` and `list(arr)` end after the last row instead of raising.
+                    raise IndexError(f"Index {k} is out of bounds for dimension {idx} with size {self.shape[idx]}")
                 new_dim -= 1
 
                 # cast stride to int to avoid Numpy int32 overflow when adding to large pointer addresses
